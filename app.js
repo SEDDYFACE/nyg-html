@@ -1972,7 +1972,25 @@
         go("#/");
       });
     });
-    return h("div", {}, form, cloudConnectorCard(), dmSettingsCard(), realNameCard(), emailCard(), passwordCard());
+    return h("div", {}, form, bigQuotaCard(), cloudConnectorCard(), dmSettingsCard(), realNameCard(), emailCard(), passwordCard());
+  }
+
+  // アカウント設定：大容量投稿（500KB超〜2MB）を、あと何回できるか
+  function bigQuotaCard() {
+    const val = h("strong", { id: "big-quota-value" }, isAdmin ? "無制限" : "確認中…");
+    const card = h("div", { class: "card form", id: "big-quota" },
+      h("h2", {}, "📦 大容量投稿の残り回数"),
+      h("p", {}, "いまの残り回数：", val),
+      h("p", { class: "muted" }, isAdmin
+        ? "管理者は、回数の制限なく、各最大2MBまで投稿できます。"
+        : "500KBを超えるコードは、承認された回数だけ投稿できます（各最大2MBまで）。すでに大容量の投稿を編集するだけなら、回数は減りません。回数が足りないときは、投稿フォームから管理者に要請できます。"));
+    if (!isAdmin) (async () => {
+      const { data, error } = await sb.from("upload_quota").select("remaining").eq("user_id", session.user.id).maybeSingle();
+      if (error) { val.textContent = "取得できませんでした"; return; }
+      bigQuota = data ? data.remaining : 0;
+      val.textContent = bigQuota + "回";
+    })();
+    return card;
   }
 
   // アカウント設定：メッセージ（DM）の設定（受け取らない設定・ブロックしている人の一覧）
@@ -3400,7 +3418,7 @@
         h("br"),
         isAdmin ? "管理者は、各最大2MBまで投稿できます。"
           : bigQuota > 0 ? `各500KBまで。大容量投稿（各最大2MB）の残り回数：${bigQuota}回`
-          : "各500KBまで。超える場合は、管理者に要請できます（承認されると最大2MBまで）。"),
+          : "各500KBまで。大容量投稿の残り回数：0回。超える場合は、管理者に要請できます（承認されると最大2MBまで）。"),
       field("タイトル", title),
       modeTabs, codeFields, fileBox,
       assetsUI.node,
