@@ -1405,6 +1405,33 @@
     const count = h("span", { class: "muted" }, "");
     const dateOnly = s => (s ? new Date(s).toLocaleDateString("ja-JP") : "—");
 
+    // 大容量投稿（500KB超〜2MB）の残り回数：管理者が、ここから直接、変えられる
+    function bigQuotaCell(r) {
+      if (r.big_remaining === undefined) return h("span", { class: "muted" }, "—");   // SQL（37）が未実行
+      if (r.is_admin) return h("span", { class: "muted" }, "無制限");
+      const input = h("input", { type: "number", class: "quota-input", min: "0", max: "999", step: "1", inputmode: "numeric", "aria-label": `@${r.username} の大容量投稿の回数` });
+      input.value = String(r.big_remaining);
+      const save = h("button", { class: "btn small", type: "button" }, "保存");
+      const parse = () => (/^\d{1,3}$/.test(input.value.trim()) ? Number(input.value.trim()) : null);
+      const sync = () => { const n = parse(); save.disabled = n === null || n === r.big_remaining; };
+      sync();
+      input.addEventListener("input", sync);
+      input.addEventListener("keydown", e => { if (e.key === "Enter" && !save.disabled) save.click(); });
+      save.addEventListener("click", async () => {
+        const n = parse();
+        if (n === null) { toast("0〜999の整数を入れてください", true); return; }
+        await busy(save, async () => {
+          const { error: e5 } = await sb.rpc("admin_set_big_quota", { p_user: r.user_id, p_remaining: n });
+          if (e5) throw e5;
+          r.big_remaining = n;
+          input.value = String(n);
+          toast(`@${r.username} の大容量投稿の回数を ${n}回 にしました`);
+        });
+        sync();   // busy が終わると、ボタンが有効に戻るので、もう一度、状態に合わせる
+      });
+      return h("div", { class: "quota-cell" }, input, h("span", { class: "muted" }, "回"), save);
+    }
+
     function draw() {
       const q = search.value.trim().toLowerCase();
       const nf = nameFilter.value;
@@ -1412,7 +1439,7 @@
         (!nf || (r.name_status || "none") === nf));
       count.textContent = `${items.length}人 / 全${rows.length}人`;
       tbody.replaceChildren();
-      if (!items.length) tbody.append(h("tr", {}, h("td", { colspan: 7, class: "muted" }, "該当するユーザーがいません。")));
+      if (!items.length) tbody.append(h("tr", {}, h("td", { colspan: 8, class: "muted" }, "該当するユーザーがいません。")));
       items.forEach(r => {
         const self = r.user_id === session.user.id;
         let action;
@@ -1459,6 +1486,7 @@
           h("td", {}, r.email_confirmed ? h("span", { class: "badge open" }, "認証済み") : h("span", { class: "badge" }, "未認証"),
             r.frozen ? h("span", { class: "badge lock", style: "margin-left:.3rem" }, "🧊 凍結中") : null),
           h("td", {}, `${r.project_count} / ${r.post_count}`),
+          h("td", { class: "quotacell" }, bigQuotaCell(r)),
           h("td", {}, action)));
       });
     }
@@ -1480,7 +1508,8 @@
         h("table", { class: "table" },
           h("thead", {}, h("tr", {},
             h("th", {}, "ユーザー名"), h("th", {}, "メールアドレス"), h("th", {}, "登録日"),
-            h("th", {}, "本名（管理者のみ）"), h("th", {}, "メール認証"), h("th", {}, "企画 / 投稿"), h("th", {}, "操作"))),
+            h("th", {}, "本名（管理者のみ）"), h("th", {}, "メール認証"), h("th", {}, "企画 / 投稿"),
+            h("th", { title: "500KB超〜2MBのHTMLを、あと何回、投稿できるか（管理者は無制限）" }, "大容量投稿の回数"), h("th", {}, "操作"))),
           tbody)));
   }
 
