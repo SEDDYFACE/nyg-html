@@ -355,7 +355,7 @@ body.play-mode .preview-wrap.play iframe.preview { flex: 1 1 auto; height: 100vh
 .frozen-part { margin: 1.2rem 0; padding-top: 1rem; border-top: 1px solid var(--line); }
 .frozen-part h2 { margin-top: 0; font-size: 1.1rem; }
 .sort-select, .name-filter { padding: .5rem .6rem; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; color: var(--text); font: inherit; }
-.table td.namecell { white-space: normal; min-width: 13rem; }
+.table td.namecell { white-space: normal; min-width: 12rem; }
 .name-admin .name-line { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .name-admin .name-acts { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .35rem; }
 .name-admin input { width: 100%; max-width: 18rem; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: var(--radius); font: inherit; }
@@ -477,3 +477,8 @@ details.targets > summary.none { color: #8a5a00; }
 .dm-blocked { margin: .6rem 1rem; }
 .dm-off-note { margin: .3rem 1rem; font-size: .85rem; }
 .dm-block-list .picker-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+
+/* 管理者画面：大容量投稿の回数 */
+.table td.quotacell { white-space: nowrap; padding-left: .5rem; padding-right: .5rem; }
+.quota-cell { display: flex; align-items: center; gap: .25rem; }
+.quota-input { width: 3.9rem; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); font: inherit; text-align: right; }
