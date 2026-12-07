@@ -1623,6 +1623,16 @@
     return data && data[0] ? data[0] : null;
   }
 
+  // きかくレベル：ポイントが「a以上b未満」の区間で決まる。1段の幅は、レベル1〜6が50000、7〜10が100000、11〜15が150000、16〜20が200000、21〜30が250000、31以降が300000
+  function kikakuLevel(point) {
+    const width = n => n <= 6 ? 50000 : n <= 10 ? 100000 : n <= 15 ? 150000 : n <= 20 ? 200000 : n <= 30 ? 250000 : 300000;
+    const START31 = 4950000;                       // レベル31の始まり（レベル1〜30の幅の合計）
+    if (point >= START31) return 31 + Math.floor((point - START31) / 300000);
+    let lv = 1, from = 0;
+    while (lv < 30 && point >= from + width(lv)) { from += width(lv); lv++; }
+    return lv;
+  }
+
   async function viewUser(name) {
     const pf = await findProfile(name);
     if (!pf) return h("div", { class: "error-box" }, "そのユーザーは見つかりませんでした。");
@@ -1636,6 +1646,7 @@
     const me = session && session.user.id === pf.id;
     // きかくポイント：この人の全企画のアクセス数の合計 × 13000（3桁ごとにカンマ）
     const kikakuPoint = pr.data.reduce((sum, p) => sum + (Number(p.view_count) || 0), 0) * 13000;
+    const kikakuLv = pr.data.length ? kikakuLevel(kikakuPoint) : 0;   // 企画がない人は、レベルを出さない
     // 本名は、管理者にだけ表示する
     let nameCard = null;
     if (isAdmin) {
@@ -1652,7 +1663,8 @@
         h("h1", {}, "@" + pf.username, adminNames.has(pf.username.toLowerCase()) ? h("span", { class: "badge open admin-badge", style: "margin-left:.5rem" }, "管理者") : null),
         h("div", { class: "meta" }, h("span", {}, "登録日 " + fmtDate(pf.created_at)),
           h("span", {}, `企画 ${pr.data.length}件`), h("span", {}, `公開投稿 ${po.data.length}件`)),
-        h("p", { class: "kikaku-point", style: "margin:.5rem 0;font-size:1.1rem", title: "この人の全企画のアクセス数の合計 × 13000" },
+        h("p", { class: "kikaku-point", style: "margin:.5rem 0;font-size:1.1rem" },
+          kikakuLv ? h("span", { class: "kikaku-level", style: "margin-right:1rem" }, "きかくレベル ", h("strong", {}, String(kikakuLv))) : null,
           "⭐ きかくポイント ", h("strong", {}, kikakuPoint.toLocaleString("en-US"))),
         h("div", { class: "actions" }, actions)),
       nameCard,
