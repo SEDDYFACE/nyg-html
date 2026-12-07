@@ -1627,13 +1627,15 @@
     const pf = await findProfile(name);
     if (!pf) return h("div", { class: "error-box" }, "そのユーザーは見つかりませんでした。");
     const [pr, po] = await Promise.all([
-      sb.from("projects").select("id,title,description,created_at").eq("owner_id", pf.id).order("created_at", { ascending: false }),
+      sb.from("projects").select("id,title,description,created_at,view_count").eq("owner_id", pf.id).order("created_at", { ascending: false }),
       sb.from("posts").select("id,title,created_at,project:projects(title)").eq("author_id", pf.id).eq("is_public", true)
         .order("created_at", { ascending: false }).limit(50)
     ]);
     if (pr.error) throw pr.error;
     if (po.error) throw po.error;
     const me = session && session.user.id === pf.id;
+    // きかくポイント：この人の全企画のアクセス数の合計 × 13000（3桁ごとにカンマ）
+    const kikakuPoint = pr.data.reduce((sum, p) => sum + (Number(p.view_count) || 0), 0) * 13000;
     // 本名は、管理者にだけ表示する
     let nameCard = null;
     if (isAdmin) {
@@ -1650,6 +1652,8 @@
         h("h1", {}, "@" + pf.username, adminNames.has(pf.username.toLowerCase()) ? h("span", { class: "badge open admin-badge", style: "margin-left:.5rem" }, "管理者") : null),
         h("div", { class: "meta" }, h("span", {}, "登録日 " + fmtDate(pf.created_at)),
           h("span", {}, `企画 ${pr.data.length}件`), h("span", {}, `公開投稿 ${po.data.length}件`)),
+        h("p", { class: "kikaku-point", style: "margin:.5rem 0;font-size:1.1rem", title: "この人の全企画のアクセス数の合計 × 13000" },
+          "⭐ きかくポイント ", h("strong", {}, kikakuPoint.toLocaleString("en-US"))),
         h("div", { class: "actions" }, actions)),
       nameCard,
       h("h2", {}, "この人の企画"),
