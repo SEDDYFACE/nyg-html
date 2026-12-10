@@ -482,3 +482,17 @@ details.targets > summary.none { color: #8a5a00; }
 .table td.quotacell { white-space: nowrap; padding-left: .5rem; padding-right: .5rem; }
 .quota-cell { display: flex; align-items: center; gap: .25rem; }
 .quota-input { width: 3.9rem; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); font: inherit; text-align: right; }
+
+/* メールに届いた「6桁の数字」を入力する欄（数字を大きく見せる） */
+.code-box { margin: .8rem 0; padding: .8rem; background: #eef4ff; border: 1px solid #c6d8fb; border-radius: 10px; text-align: center; color: var(--text); }
+.code-title { font-size: .92rem; margin-bottom: .5rem; }
+.code-title strong { font-size: 1.15rem; color: var(--primary-dark); }
+.code-row { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; align-items: center; }
+.code-box .code-input { width: 12rem; max-width: 100%; padding: .5rem .6rem; font-size: 1.9rem; font-weight: 700; letter-spacing: .35em; text-align: center;
+  font-family: var(--mono); border: 2px solid var(--primary); border-radius: 10px; background: #fff; color: var(--text); margin: 0; }
+.code-box .code-input::placeholder { color: #b8c2d4; font-weight: 400; }
+.code-box .code-input:focus { outline: 3px solid #bcd0fa; }
+.code-note { margin-top: .5rem; font-size: .8rem; color: var(--muted); }
+.code-resend { margin-top: .6rem; }
+.verify-banner.code-banner { background: #eef4ff; color: var(--text); border-bottom: 1px solid #c6d8fb; padding: .4rem 1rem .6rem; }
+.verify-banner.code-banner .code-box { margin: 0; background: transparent; border: 0; padding: 0; }
