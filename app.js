@@ -51,8 +51,7 @@
     if (/cannot send/i.test(m)) return "このユーザーには、メッセージを送れません。";
     if (/too many blocks/i.test(m)) return "ブロックできるのは、200人までです。";
     if (/Invalid login credentials/i.test(m)) return "ユーザー名またはパスワードが違います。";
-    if (/otp_expired|token has expired|email link is invalid|invalid or has expired/i.test(m)) return "数字が違うか、期限が切れています。入力をたしかめるか、メールを送り直して、新しい数字を入力してください。";
-    if (/Email not confirmed/i.test(m)) return "メールアドレスの確認が完了していません。届いたメールの数字を入力するか、メールのリンクを開いてください。";
+    if (/Email not confirmed/i.test(m)) return "メールアドレスの確認が完了していません。届いたメールのリンクを開いてください。";
     if (/already been registered|already registered|email_exists|email address.*already/i.test(m)) return "そのメールアドレスは、すでに使われています。";
     if (/should be different|same email/i.test(m)) return "今のメールアドレスと同じです。";
     if (/invalid.*email|email.*invalid|unable to validate email/i.test(m)) return "メールアドレスの形式が正しくありません。";
@@ -190,57 +189,10 @@
     } catch (e) { /* 取れなければ、催促は出さない */ }
   }
   const daysLeft = () => acct ? Math.max(0, Math.ceil(acct.seconds_left / 86400)) : 0;
-  // メールに届いた「6桁の数字」（ワンタイムコード）を入力する欄。数字を大きく見せる。
-  //   verify(token) … 数字を確かめる（{data, error} を返す）／ onDone(data) … 認証できたあとの処理
-  //   resend() … メールを送り直す（なければボタンを出さない）／ sentAt … メールを送った時刻（送り直しボタンの待ち時間に使う）
-  // <form> にすると、外側の <form> の中に入る画面で、二重に送信されるので、<div> で作っている
-  let lastCodeVerifyAt = 0;     // 数字で認証した時刻（「認証が完了しました」の通知が2回出ないようにする）
-  function codeBox(opts) {
-    const inp = h("input", { type: "text", class: "code-input", inputmode: "numeric", autocomplete: "one-time-code",
-      maxlength: 16, placeholder: "123456", "aria-label": "メールに届いた6桁の数字" });
-    const btn = h("button", { class: "btn primary", type: "button" }, "認証する");
-    const resendBtn = opts.resend ? h("button", { class: "btn small", type: "button" }, opts.resendLabel || "メールを送り直す") : null;
-    const box = h("div", { class: "code-box" },
-      h("div", { class: "code-title" }, "📨 メールに届いた", h("strong", {}, "6桁の数字"), "を入力してください"),
-      h("div", { class: "code-row" }, inp, btn),
-      opts.note ? h("div", { class: "code-note" }, opts.note) : null,
-      resendBtn ? h("div", { class: "code-resend" }, resendBtn) : null);
-    const submit = () => busy(btn, async () => {
-      const token = inp.value.normalize("NFKC").replace(/[\s-]/g, "");
-      if (!/^\d{6,10}$/.test(token)) throw new Error("メールに届いた数字（6桁）を入力してください。");
-      const { data, error } = await opts.verify(token);
-      if (error) throw error;
-      lastCodeVerifyAt = Date.now();
-      inp.value = "";
-      await opts.onDone(data);
-    });
-    btn.addEventListener("click", submit);
-    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
-    // メールの送り直しは、60秒に1回まで（サーバー側の制限に合わせる）
-    let left = 0, timer = null;
-    const tick = () => { if (!resendBtn) return; resendBtn.disabled = left > 0; resendBtn.textContent = (opts.resendLabel || "メールを送り直す") + (left > 0 ? `（あと${left}秒）` : ""); };
-    box.startCooldown = (sentAt) => {
-      left = Math.max(0, 60 - Math.floor((Date.now() - (sentAt || Date.now())) / 1000));
-      tick(); clearInterval(timer);
-      if (left > 0) timer = setInterval(() => { left--; tick(); if (left <= 0) clearInterval(timer); }, 1000);
-    };
-    if (resendBtn) {
-      resendBtn.addEventListener("click", async () => {
-        resendBtn.disabled = true;
-        try { await opts.resend(); toast("メールを送りました。届いた新しい数字を入力してください"); box.startCooldown(); }
-        catch (e) { console.error(e); toast(friendly(e), true); tick(); }
-      });
-      if (opts.sentAt) box.startCooldown(opts.sentAt);
-    }
-    return box;
-  }
-  // 認証メールを送る（メールの数字を入力するか、メール内のリンクを開くと、認証済みになる）
-  let verifyMailAt = 0, verifyMailUid = null, verifyMailAddr = "";   // 最後に送った時刻・ユーザー・送り先（画面上部に数字の入力欄を出すため）
+  // 認証メールを送る（メール内のリンクを開くと、認証済みになる）
   async function sendVerifyMail(addr) {
-    const to = addr || session.user.email;
-    const { error } = await sb.auth.signInWithOtp({ email: to, options: { shouldCreateUser: false, emailRedirectTo: BASE_URL } });
+    const { error } = await sb.auth.signInWithOtp({ email: addr || session.user.email, options: { shouldCreateUser: false, emailRedirectTo: BASE_URL } });
     if (error) throw error;
-    verifyMailAt = Date.now(); verifyMailUid = session.user.id; verifyMailAddr = to;
   }
   // 未読メッセージ数（DM）
   let dmUnread = 0;
@@ -286,25 +238,14 @@
       const send = h("button", { class: "btn small primary", type: "button" }, "認証メールを送る");
       send.addEventListener("click", () => busy(send, async () => {
         await sendVerifyMail();
-        toast("認証メールを送りました。届いたメールの数字を入力するか、リンクを開いてください");
-        renderBanner();   // 数字の入力欄を出す
+        toast("認証メールを送りました。届いたメールのリンクを開いてください");
+        send.textContent = "もう一度送る";
       }));
       bannerEl.append(h("div", { class: "verify-banner" },
         h("span", {}, "📧 メールアドレスの認証がまだ済んでいません。",
           d <= 1 ? h("strong", {}, "あと1日未満で、") : h("strong", {}, `あと${d}日で、`),
           "このアカウントは一時凍結されます（メール認証を完了するまで使えなくなります）。"),
         send));
-      // 認証メールを送ったあとは、メールに届いた数字を入力する欄を出す
-      if (verifyMailAt && verifyMailUid === session.user.id) {
-        bannerEl.append(h("div", { class: "verify-banner code-banner" }, codeBox({
-          verify: token => sb.auth.verifyOtp({ email: verifyMailAddr || session.user.email, token, type: "email" }),
-          onDone: async () => {
-            await loadAccountStatus();
-            if (acct && acct.verified) { verifyMailAt = 0; renderNav(); toast("メール認証が完了しました"); }
-            else toast("数字は確認できましたが、認証の記録がまだ反映されていません。少し待ってから、ページを再読み込みしてください", true);
-          },
-          resend: () => sendVerifyMail(), sentAt: verifyMailAt })));
-      }
       if (!nagged) { nagged = true; toast(`メール認証がまだです。あと${d}日で凍結されます`, true); }
     }
     if (acct.name_required === true && !acct.name_entered) {
@@ -360,7 +301,7 @@
       if (event === "SIGNED_IN" && uid && uid === lastUserId && acct && !acct.verified) {
         // メールのリンクから戻ってきたときなど：認証が済んだかを確認する
         await loadAccountStatus();
-        if (acct && acct.verified) { if (Date.now() - lastCodeVerifyAt > 8000) toast("メール認証が完了しました"); renderNav(); route(); }
+        if (acct && acct.verified) { toast("メール認証が完了しました"); renderNav(); route(); }
         return;
       }
       if (event === "INITIAL_SESSION" || uid !== lastUserId) {
@@ -1098,31 +1039,23 @@
     };
     if (emailF) {
       const send = h("button", { class: "btn primary", type: "button" }, "認証メールを送る");
-      const codeForm = codeBox({
-        verify: token => sb.auth.verifyOtp({ email: verifyMailAddr || session.user.email, token, type: "email" }),
-        onDone: refresh,
-        resend: () => sendVerifyMail() });
-      codeForm.classList.add("hidden");
       send.addEventListener("click", () => busy(send, async () => {
         await sendVerifyMail();
-        toast("認証メールを送りました。届いたメールの数字を入力するか、リンクを開いてください");
-        codeForm.classList.remove("hidden");
-        codeForm.startCooldown(verifyMailAt);
+        toast("認証メールを送りました。届いたメールのリンクを開いてください");
       }));
       const recheck = h("button", { class: "btn", type: "button" }, "認証が済んだので、確認する");
       recheck.addEventListener("click", () => busy(recheck, async () => {
         await loadAccountStatus();
         if (acct && !acct.frozen) { toast("凍結を解除しました"); renderNav(); route(); }
         else if (acct && acct.verified) { renderNav(); route(); }
-        else toast("まだ認証が確認できません。メールの数字を入力するか、リンクを開いてから、もう一度お試しください", true);
+        else toast("まだ認証が確認できません。メールのリンクを開いてから、もう一度お試しください", true);
       }));
       parts.push(h("div", { class: "frozen-part" },
         h("h2", {}, "📧 メール認証"),
         h("p", {}, "登録から1週間がたっても、メールアドレスの認証が済んでいません。"),
         h("div", { class: "notice" }, h("strong", {}, "メール認証を完了すると、使えるようになります。"),
-          h("br"), "「認証メールを送る」を押して、届いたメールに書かれた6桁の数字を、下の欄に入力してください（メール内のリンクを開いてもかまいません）。メールが届くまで数分かかることがあります。迷惑メールフォルダも確認してください。"),
-        h("div", { class: "actions" }, send, recheck),
-        codeForm));
+          h("br"), "「認証メールを送る」を押して、届いたメールのリンクを開いてください（メールが届くまで数分かかることがあります。迷惑メールフォルダも確認してください）。"),
+        h("div", { class: "actions" }, send, recheck)));
     }
     if (nameF) {
       parts.push(h("div", { class: "frozen-part" },
@@ -1178,7 +1111,7 @@
     const form = h("form", { class: "card narrow" },
       h("h1", {}, "ログイン"),
       field("ユーザー名（またはメールアドレス）", u), field("パスワード", p), btn, notConfirmed,
-      h("p", { class: "hint-mail" }, "📧 新規登録のあとは、確認メールの数字を入力するか、メールのリンクを開くまで、ログインできません。"),
+      h("p", { class: "hint-mail" }, "📧 新規登録のあとは、確認メールのリンクを開くまでログインできません。"),
       h("p", { class: "links" }, h("a", { href: "#/forgot" }, "パスワードを忘れた方"), " ・ ", h("a", { href: "#/signup" }, "新規登録")));
     form.addEventListener("submit", e => {
       e.preventDefault();
@@ -1198,18 +1131,16 @@
         if (error && /Email not confirmed/i.test(error.message)) {
           // メール未認証：認証メールの再送／管理者への認証の要請
           const username = typed;
-          const codeForm = codeBox({
-            verify: token => sb.auth.verifyOtp({ email, token, type: "signup" }),
-            onDone: () => { toast("メール認証が完了しました。ログインしました"); go("#/"); },
-            resend: async () => {
-              const { error: e4 } = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: BASE_URL } });
-              if (e4) throw e4;
-            },
-            resendLabel: "確認メールを送る" });
+          const resend = h("button", { class: "btn", type: "button" }, "確認メールを再送する");
+          resend.addEventListener("click", () => busy(resend, async () => {
+            const { error: e4 } = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: BASE_URL } });
+            if (e4) throw e4;
+            toast("確認メールを再送しました");
+          }));
           notConfirmed.replaceChildren(h("div", { class: "notice" },
             h("strong", {}, "メールアドレスの認証が済んでいません。"),
-            h("br"), "届いたメールに書かれた6桁の数字を入力するか、メール内のリンクを開いてください。メールがない場合は、「確認メールを送る」を押してください。",
-            h("div", { style: "margin-top:.6rem" }, codeForm),
+            h("br"), "届いたメールのリンクを開いてください。",
+            h("div", { class: "actions", style: "margin-top:.6rem" }, resend),
             h("div", { class: "verify-alt" },
               h("strong", {}, "メールアドレスで認証できない方は以下："),
               h("p", { class: "muted", style: "margin:.3rem 0 .6rem" }, "メールが届かない・メールを受け取れない場合は、本名を入力して、管理者に認証を要請できます。"),
@@ -1237,7 +1168,7 @@
         h("strong", {}, "📧 メールアドレスの認証が必要です"),
         h("ol", {},
           h("li", {}, "下の項目を入力して、「登録して確認メールを受け取る」を押す"),
-          h("li", {}, "届いたメールに書かれた6桁の数字を入力して（またはメール内のリンクを開いて）、メール認証を完了する"),
+          h("li", {}, "届いたメールの中のリンクを開いて、メール認証を完了する"),
           h("li", {}, "ユーザー名とパスワードでログインする")),
         h("p", { class: "muted", style: "margin:.4rem 0 0" }, "登録から1週間たっても認証が済んでいないと、アカウントが一時凍結され、認証を完了するまで使えなくなります。")),
       field("メールアドレス（確認メールが届きます）", email, "実際に受け取れるアドレスを入力してください。パスワードを忘れたときの再設定にも使います（他の人には表示されません）"),
@@ -1267,34 +1198,32 @@
         }
         if (data.session) {
           // 確認メールなしで登録できる設定のとき：すぐ使えるが、認証メールを送って認証を促す
-          try { await sendVerifyMail(); toast("登録しました。認証メールを送りました。画面上部の欄に、メールに届いた6桁の数字を入力してください（リンクを開いてもOKです）"); }
+          try { await sendVerifyMail(); toast("登録しました。認証メールを送りました。届いたメールのリンクを開いてください"); }
           catch (e) { toast("登録しました。画面上部のボタンから、認証メールを送ってください"); }
           go("#/");
         } else {
           const sentTo = email.value.trim();
-          const codeForm = codeBox({
-            verify: token => sb.auth.verifyOtp({ email: sentTo, token, type: "signup" }),
-            onDone: () => { toast("メール認証が完了しました。登録できました"); go("#/"); },
-            resend: async () => {
-              const { error: e2 } = await sb.auth.resend({ type: "signup", email: sentTo, options: { emailRedirectTo: BASE_URL } });
-              if (e2) throw e2;
-            },
-            sentAt: Date.now() });
+          const resend = h("button", { class: "btn small", type: "button" }, "確認メールを再送する");
+          resend.addEventListener("click", () => busy(resend, async () => {
+            const { error: e2 } = await sb.auth.resend({ type: "signup", email: sentTo, options: { emailRedirectTo: BASE_URL } });
+            if (e2) throw e2;
+            toast("確認メールを再送しました");
+          }));
           app.replaceChildren(h("div", { class: "card narrow" },
             h("h1", {}, "📧 確認メールを送信しました"),
             h("p", {}, "送信先：", h("strong", {}, sentTo)),
             h("div", { class: "notice" }, h("strong", {}, "まだ登録は完了していません。"),
-              h("br"), "届いたメールに書かれた6桁の数字を、下の欄に入力してください（メール内のリンクを開いても認証できます）。認証するまで、ログインできません。登録から1週間たっても認証が済んでいないアカウントは、一時凍結されます。"),
-            codeForm,
+              h("br"), "届いたメールの中のリンクを開いてください。リンクを開くまで、ログインできません。登録から1週間たっても認証が済んでいないアカウントは、一時凍結されます。"),
             h("ul", { class: "mail-tips" },
               h("li", {}, "メールが届くまで、数分かかることがあります"),
               h("li", {}, "届かないときは、迷惑メールフォルダを確認してください"),
               h("li", {}, "メールアドレスを間違えたときは、もう一度新規登録からやり直してください")),
+            h("div", { class: "actions" }, resend),
             h("div", { class: "verify-alt" },
               h("strong", {}, "メールアドレスで認証できない方は以下："),
               h("p", { class: "muted", style: "margin:.3rem 0 .6rem" }, "メールが届かない・メールを受け取れない場合は、本名を入力して、管理者に認証を要請できます（管理者が確認したあと、ログインできるようになります）。"),
               verifyAskBox(username, p1.value)),
-            h("p", { class: "links" }, "メール内のリンクを開いて認証した場合は ", h("a", { href: "#/login" }, "ログイン画面へ"))));
+            h("p", { class: "links" }, "リンクを開いたあとは ", h("a", { href: "#/login" }, "ログイン画面へ"))));
         }
       });
     });
@@ -1312,17 +1241,11 @@
     form.addEventListener("submit", e => {
       e.preventDefault();
       busy(btn, async () => {
-        const addr = email.value.trim();
-        const { error } = await sb.auth.resetPasswordForEmail(addr, { redirectTo: BASE_URL });
+        const { error } = await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: BASE_URL });
         if (error) throw error;
         // 登録の有無は教えない
         form.replaceChildren(h("h1", {}, "送信しました"),
-          h("p", {}, "登録されているメールアドレスであれば、再設定用のメールが届きます。メールに書かれた6桁の数字を、下の欄に入力してください（メール内のリンクを、このブラウザで開いてもかまいません）。"),
-          codeBox({
-            verify: token => sb.auth.verifyOtp({ email: addr, token, type: "recovery" }),
-            onDone: data => { if (data && data.session) session = data.session; go("#/reset"); },
-            resend: async () => { const { error: e5 } = await sb.auth.resetPasswordForEmail(addr, { redirectTo: BASE_URL }); if (e5) throw e5; },
-            sentAt: Date.now() }),
+          h("p", {}, "登録されているメールアドレスであれば、再設定用のメールが届きます。メール内のリンクを、このブラウザで開いてください。"),
           h("p", { class: "links" }, h("a", { href: "#/login" }, "ログインへ戻る")));
       });
     });
@@ -2161,26 +2084,10 @@
     const ne = h("input", { type: "email", autocomplete: "email", required: true });
     const pw = h("input", { type: "password", autocomplete: "current-password", required: true });
     const btn = h("button", { class: "btn primary", type: "submit" }, "確認メールを送る");
-    // 変更の確認待ちのとき：メールに届いた数字で、変更を完了する（新しいアドレス宛ての数字と、今のアドレス宛ての数字の、どちらも受け付ける）
-    const codeForm = pending ? codeBox({
-      verify: async token => {
-        const r1 = await sb.auth.verifyOtp({ email: pending, token, type: "email_change" });
-        if (!r1.error) return r1;
-        const r2 = await sb.auth.verifyOtp({ email: cur, token, type: "email_change" });
-        return r2.error ? r1 : r2;
-      },
-      onDone: async data => {
-        if (data && data.session) session = data.session;
-        if (data && data.user && data.user.new_email) toast("1つ目の確認ができました。もう一方のアドレスに届いた数字も、入力してください");
-        else toast("メールアドレスを変更しました");
-        route();
-      },
-      resend: async () => { const { error: e6 } = await sb.auth.resend({ type: "email_change", email: pending }); if (e6) throw e6; } }) : null;
     const form = h("form", { class: "card form" },
       h("h2", {}, "✉️ メールアドレスの変更"),
       h("p", {}, "現在のメールアドレス：", h("strong", {}, cur)),
-      pending ? h("div", { class: "notice" }, `📧 ${pending} への変更を、確認待ちです。届いたメールに書かれた6桁の数字を、下の欄に入力してください（メール内のリンクを開いても変更できます）。設定によっては、現在のアドレスにも確認メールが届き、両方の確認が必要です（それぞれに届いた数字を、1つずつ入力してください）。`) : null,
-      pending ? codeForm : null,
+      pending ? h("div", { class: "notice" }, `📧 ${pending} への変更を、確認待ちです。届いたメールのリンクを開くと、変更が完了します（設定によっては、現在のアドレスにも確認メールが届き、両方のリンクを開く必要があります）。`) : null,
       h("p", { class: "muted" }, "メールアドレスは、パスワードを忘れたときの再設定や、認証メールの送り先に使われます。実際に受け取れるアドレスを入力してください。"),
       field("新しいメールアドレス", ne),
       field("今のパスワード（本人確認）", pw),
@@ -2202,10 +2109,10 @@
           try { await sendVerifyMail(next); } catch (e2) { /* 画面上部のボタンから再送できる */ }
           await loadAccountStatus();
           renderNav();
-          toast("メールアドレスを変更しました。新しいアドレスに届いたメールの6桁の数字を、画面上部の欄に入力してください（7日以内。リンクを開いてもOKです）");
+          toast("メールアドレスを変更しました。新しいアドレスに届いた認証メールのリンクを開いてください（7日以内）");
           return;
         }
-        toast(`${next} に確認メールを送りました。届いたメールの6桁の数字を入力するか、リンクを開くと、変更が完了します`);
+        toast(`${next} に確認メールを送りました。届いたメールのリンクを開くと、変更が完了します`);
       });
     });
     return form;
@@ -2545,7 +2452,7 @@
   async function viewProject(id) {
     const [project, postsRes, commentsRes, myViewRes, limitRes, favRes] = await Promise.all([
       fetchProject(id),
-      sb.from("posts").select("id,title,created_at,author_id,is_public,allow_download,author:profiles!author_id(username)")
+      sb.from("posts").select("id,title,created_at,author_id,is_public,public_to_guests,allow_download,author:profiles!author_id(username)")
         .eq("project_id", id).order("created_at", { ascending: false }),
       sb.from("comments").select("id,body,created_at,author_id,parent_id,author:profiles!author_id(username)")
         .eq("project_id", id).order("created_at", { ascending: true }),
@@ -2572,7 +2479,8 @@
       (ar.data || []).forEach(a => hasAssets.add(a.post_id));
     }
     // 画面の出し分け用（実際にコードが渡されるかどうかは、データベース側が判定する）
-    const canSee = p => p.is_public !== false || (!!session && (p.author_id === session.user.id || canSeeLimited || myViewable.has(p.id)));
+    // 一般公開でも、「ログイン者だけ」の投稿は、ログインしていない人には見えない
+    const canSee = p => (p.is_public !== false && (!!session || p.public_to_guests === true)) || (!!session && (p.author_id === session.user.id || canSeeLimited || myViewable.has(p.id)));
 
     // ダウンロードはログインした人だけ（ログインしていない人には、ログインへのリンクを出す）
     let zipBtn;
@@ -2662,7 +2570,8 @@
             downloadSingleHtml(data);
           }));
         } else if (!session) {
-          dlBtn = h("a", { class: "btn small", href: "#/login" }, "ログインして公開を要請");
+          // 一般公開（ログイン者だけ）の投稿は「ログインして見る」、限定公開は「ログインして公開を要請」
+          dlBtn = h("a", { class: "btn small", href: "#/login" }, p.is_public !== false ? "ログインして見る" : "ログインして公開を要請");
         } else {
           dlBtn = h("button", { class: "btn small", type: "button" }, "🔒 公開を要請");
           dlBtn.addEventListener("click", () => busy(dlBtn, async () => {
@@ -2681,7 +2590,8 @@
         list.append(h("div", { class: "card post-item" + (pick && pick.checked ? " picked" : "") },
           pick,
           h("div", { class: "info" },
-            h("h3", {}, h("a", { href: `#/post/${p.id}` }, p.title), p.is_public === false ? h("span", { class: "badge lock", style: "margin-left:.5rem" }, visible ? "🔒 限定公開" : "🔒 限定公開（閲覧不可）") : null),
+            h("h3", {}, h("a", { href: `#/post/${p.id}` }, p.title), p.is_public === false ? h("span", { class: "badge lock", style: "margin-left:.5rem" }, visible ? "🔒 限定公開" : "🔒 限定公開（閲覧不可）")
+              : (!session && p.public_to_guests !== true ? h("span", { class: "badge lock", style: "margin-left:.5rem" }, "🔑 ログイン者限定") : null)),
             h("div", { class: "meta" }, nameTag(p.author && p.author.username), h("span", {}, fmtDate(p.created_at)), hasAssets.has(p.id) ? h("span", { title: "画像・音声を使っています" }, "🖼 画像・音声あり") : null)),
           h("div", { class: "actions" },
             h("a", { class: "btn small", href: `#/post/${p.id}` }, "開く"),
@@ -3343,6 +3253,11 @@
     const publicRow = h("label", { class: "check" }, isPublic,
       h("span", {}, "このhtmlを一般公開する",
         h("small", { class: "hint" }, "オフにすると限定公開になります。企画の投稿一覧には表示されますが、閲覧を許可された人以外は、プレビュー・コード閲覧・ダウンロードができません。投稿したあとも変更できます。")));
+    // 一般公開のときだけ出る「ログインしていない人にも公開する」（初期設定はオフ＝ログインした人だけ）
+    const guestPub = h("input", { type: "checkbox", checked: editing ? post.public_to_guests === true : false });
+    const guestRow = h("label", { class: "check" }, guestPub,
+      h("span", {}, "ログインしていない人にも公開する",
+        h("small", { class: "hint" }, "オフ（初期設定）のときは、ログインした人だけが、プレビューを見られます。オンにすると、ログインしていない人（検索から来た人など）も、プレビューを見られます。コードの閲覧とダウンロードは、どちらの場合も、ログインした人だけです。投稿したあとも変更できます。")));
     // 一般公開のときだけ出る「ダウンロードを許可する」
     const allowDl = h("input", { type: "checkbox", checked: editing ? post.allow_download !== false : true });
     const dlRow = h("label", { class: "check" }, allowDl,
@@ -3369,7 +3284,7 @@
       h("strong", {}, "🔒 限定公開"),
       h("p", { style: "margin:.2rem 0 .5rem" }, "作成者・企画主・共同編集者・管理者と、下で追加した人だけが、コードを見られます。（保存したときに反映されます）"),
       viewerList, viewerPicker.node);
-    const syncVisibility = () => { limitedBox.classList.toggle("hidden", isPublic.checked); dlRow.classList.toggle("hidden", !isPublic.checked); };
+    const syncVisibility = () => { limitedBox.classList.toggle("hidden", isPublic.checked); dlRow.classList.toggle("hidden", !isPublic.checked); guestRow.classList.toggle("hidden", !isPublic.checked); };
     isPublic.addEventListener("change", syncVisibility);
     // 編集のときは、いまの閲覧者を読み込む
     const viewersReady = editing
@@ -3531,7 +3446,7 @@
       field("タイトル", title),
       modeTabs, codeFields, fileBox,
       assetsUI.node,
-      publicRow, dlRow, limitedBox,
+      publicRow, guestRow, dlRow, limitedBox,
       cloudFormBox(post),
       field("メモ（任意）", memo, "改善した点・変更点・使い方などを自由に書けます（2000文字まで）。投稿ページに表示されます。"),
       bigBox,
@@ -3541,7 +3456,7 @@
     form.addEventListener("submit", e => {
       e.preventDefault();
       busy(btn, async () => {
-        const row = { title: title.value.trim(), html: html.value, css: css.value, js: js.value, memo: memo.value.trim(), is_public: isPublic.checked, allow_download: allowDl.checked };
+        const row = { title: title.value.trim(), html: html.value, css: css.value, js: js.value, memo: memo.value.trim(), is_public: isPublic.checked, public_to_guests: guestPub.checked, allow_download: allowDl.checked };
         if (!row.title) throw new Error("タイトルを入力してください。");
         if (!row.html.trim() && !row.css.trim() && !row.js.trim()) throw new Error("HTML / CSS / JavaScript のいずれかを入力してください。");
         if (parseJsFiles(row.js).length > JS_MAX_FILES) throw new Error(`JavaScriptのファイルは、1つの投稿に${JS_MAX_FILES}個までです（いまは${parseJsFiles(row.js).length}個）。`);
@@ -4290,6 +4205,21 @@
     if (post.can_view) recordView(post.project.id);   // HTMLを開いた＝アクセス（同じ人は30分に1回）
 
     // 限定公開で、閲覧権限がない場合：プレビュー・コード・ダウンロードは出さず、「公開を要請」だけ出す
+    // 一般公開（ログイン者だけ）の投稿を、ログインしていない人が開いたとき：ログインを案内する
+    if (!post.can_view && !session && post.is_public !== false) {
+      return h("section", {},
+        h("p", {}, h("a", { href: `#/project/${post.project.id}` }, "← " + post.project.title)),
+        h("div", { class: "card locked" },
+          h("h1", {}, post.title, h("span", { class: "badge lock", style: "margin-left:.6rem" }, "🔑 ログイン者限定")),
+          h("div", { class: "meta" }, nameTag(post.author && post.author.username), h("span", {}, fmtDate(post.created_at))),
+          h("div", { class: "lock-box" },
+            h("div", { class: "lock-icon" }, "🔑"),
+            h("p", {}, h("strong", {}, "この投稿は、ログインした人だけが見られます")),
+            h("p", { class: "muted" }, "ログイン（または新規登録）すると、プレビューを見られます。"),
+            h("div", { class: "actions" },
+              h("a", { class: "btn primary", href: "#/login" }, "ログイン"),
+              h("a", { class: "btn", href: "#/signup" }, "新規登録")))));
+    }
     if (!post.can_view) {
       let req;
       if (!session) req = h("a", { class: "btn primary", href: "#/login" }, "ログインして公開を要請");
@@ -4364,6 +4294,19 @@
           route();
         }));
         actions.append(dlToggle);
+        // 「ログインしていない人にも公開する」の切り替え（初期設定は、ログインした人だけ）
+        const gOn = post.public_to_guests === true;
+        const gToggle = h("button", { class: "btn", type: "button" }, gOn ? "🔑 ログイン者だけにする" : "🌐 ログインしていない人にも公開する");
+        gToggle.addEventListener("click", () => {
+          if (!gOn && !confirm("ログインしていない人（検索から来た人など）も、この投稿のプレビューを見られるようになります。よろしいですか？")) return;
+          busy(gToggle, async () => {
+            const { error } = await sb.from("posts").update({ public_to_guests: !gOn }).eq("id", id);
+            if (error) throw error;
+            toast(gOn ? "ログインした人だけに公開します" : "ログインしていない人にも公開しました");
+            route();
+          });
+        });
+        actions.append(gToggle);
       }
     }
     if (isAuthor || isOwner) {
