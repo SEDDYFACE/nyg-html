@@ -43,6 +43,8 @@
 
   function friendly(err) {
     const m = (err && err.message) || String(err);
+    if (/request not available/i.test(m)) return "このメールアドレスでは、管理者への認証の要請はできません。メールアドレスの認証を行ってください。";
+    if (/verify email first/i.test(m)) return "先に、メールアドレスの認証を済ませてください。";
     if (/reason required/i.test(m)) return "理由を入力してください。";
     if (/reason too long/i.test(m)) return "理由は200文字までです。";
     if (/delta too large|invalid value/i.test(m)) return "数が大きすぎます（または、正しくありません）。";
@@ -51,6 +53,7 @@
     if (/cannot send/i.test(m)) return "このユーザーには、メッセージを送れません。";
     if (/too many blocks/i.test(m)) return "ブロックできるのは、200人までです。";
     if (/Invalid login credentials/i.test(m)) return "ユーザー名またはパスワードが違います。";
+    if (/otp_expired|token has expired|email link is invalid|invalid or has expired/i.test(m)) return "数字が違うか、期限が切れています。入力をたしかめるか、メールを送り直して、新しい数字を入力してください。";
     if (/Email not confirmed/i.test(m)) return "メールアドレスの確認が完了していません。届いたメールのリンクを開いてください。";
     if (/already been registered|already registered|email_exists|email address.*already/i.test(m)) return "そのメールアドレスは、すでに使われています。";
     if (/should be different|same email/i.test(m)) return "今のメールアドレスと同じです。";
@@ -64,7 +67,7 @@
     if (/already decided/i.test(m)) return "この要請は、すでに回答済みです。";
     if (/admin only/i.test(m)) return "管理者だけが行える操作です。";
     if (/already requested/i.test(m)) return "すでに要請済みです。相手の対応をお待ちください。";
-    if (/invalid quota/i.test(m)) return "容量の指定が正しくありません（3MBを超え、10MB以下で指定してください）。";
+    if (/invalid quota/i.test(m)) return "容量の指定が正しくありません（3MBを超え、30MB以下で指定してください）。";
     if (/already public/i.test(m)) return "この投稿は、すでに閲覧できる状態です。";
     if (/cannot delete yourself/i.test(m)) return "自分自身のアカウントは削除できません。";
     if (/approval required/i.test(m)) return "500KBを超えるファイルは、管理者の許可が必要です。";
@@ -90,7 +93,7 @@
     if (/upload missing/i.test(m)) return "ファイルの保存が確認できませんでした。もう一度お試しください。";
     if (/exceeds approved size/i.test(m)) return "許可された大きさ（申請の5％増しまで）を超えています。";
     if (/mime type|not supported/i.test(m) && /storage|bucket|mime/i.test(m)) return "このファイルの種類は保存できません（画像・音声・JSON・CSVのみ）。";
-    if (/maximum allowed size|payload too large|too large/i.test(m)) return "ファイルが大きすぎます（1つ、企画の容量まで。最大10MB）。";
+    if (/maximum allowed size|payload too large|too large/i.test(m)) return "ファイルが大きすぎます（1つ、企画の容量まで。最大30MB）。";
     if (/row-level security|Unauthorized|not authorized/i.test(m) && /storage|bucket|object|row-level/i.test(m)) return "このファイルを保存・取り出す権限がありません。";
     if (/resource already exists|Duplicate/i.test(m)) return "同じ場所にすでにファイルがあります。もう一度お試しください。";
     if (/Object not found|not found/i.test(m) && /object|bucket/i.test(m)) return "ファイルが見つかりません。";
@@ -187,12 +190,68 @@
       const { data, error } = await sb.rpc("my_account_status");
       if (!error && data) acct = data;
     } catch (e) { /* 取れなければ、催促は出さない */ }
+    await prepCode(session.user.email);
   }
   const daysLeft = () => acct ? Math.max(0, Math.ceil(acct.seconds_left / 86400)) : 0;
+  const codeOkCache = new Map();
+  const codeKey = addr => String(addr || "").trim().toLowerCase();
+  const useCode = addr => codeOkCache.get(codeKey(addr)) === true;
+  async function prepCode(...addrs) {
+    for (const a of addrs) {
+      const k = codeKey(a);
+      if (!k || codeOkCache.has(k)) continue;
+      try {
+        const { data, error } = await sb.rpc("code_entry_allowed", { p_email: k });
+        codeOkCache.set(k, !error && data === true);
+      } catch (e) { codeOkCache.set(k, false); }
+    }
+  }
+  let lastCodeVerifyAt = 0;
+  function codeBox(opts) {
+    const inp = h("input", { type: "text", class: "code-input", inputmode: "numeric", autocomplete: "one-time-code",
+      maxlength: 16, placeholder: "123456", "aria-label": "メールに届いた6桁の数字" });
+    const btn = h("button", { class: "btn primary", type: "button" }, "認証する");
+    const resendBtn = opts.resend ? h("button", { class: "btn small", type: "button" }, opts.resendLabel || "メールを送り直す") : null;
+    const box = h("div", { class: "code-box" },
+      h("div", { class: "code-title" }, "📨 メールに届いた", h("strong", {}, "6桁の数字"), "を入力してください"),
+      h("div", { class: "code-row" }, inp, btn),
+      resendBtn ? h("div", { class: "code-resend" }, resendBtn) : null);
+    const submit = () => busy(btn, async () => {
+      const token = inp.value.normalize("NFKC").replace(/[\s-]/g, "");
+      if (!/^\d{6,10}$/.test(token)) throw new Error("メールに届いた数字（6桁）を入力してください。");
+      const { data, error } = await opts.verify(token);
+      if (error) throw error;
+      lastCodeVerifyAt = Date.now();
+      inp.value = "";
+      await opts.onDone(data);
+    });
+    btn.addEventListener("click", submit);
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+    let left = 0, timer = null;
+    const tick = () => { if (!resendBtn) return; resendBtn.disabled = left > 0; resendBtn.textContent = (opts.resendLabel || "メールを送り直す") + (left > 0 ? `（あと${left}秒）` : ""); };
+    box.startCooldown = (sentAt) => {
+      left = Math.max(0, 60 - Math.floor((Date.now() - (sentAt || Date.now())) / 1000));
+      tick(); clearInterval(timer);
+      if (left > 0) timer = setInterval(() => { left--; tick(); if (left <= 0) clearInterval(timer); }, 1000);
+    };
+    if (resendBtn) {
+      resendBtn.addEventListener("click", async () => {
+        resendBtn.disabled = true;
+        try { await opts.resend(); toast("メールを送りました。届いた新しい数字を入力してください"); box.startCooldown(); }
+        catch (e) { console.error(e); toast(friendly(e), true); tick(); }
+      });
+      if (opts.sentAt) box.startCooldown(opts.sentAt);
+    }
+    return box;
+  }
   // 認証メールを送る（メール内のリンクを開くと、認証済みになる）
+  let verifyMailAt = 0, verifyMailUid = null, verifyMailAddr = "";
   async function sendVerifyMail(addr) {
-    const { error } = await sb.auth.signInWithOtp({ email: addr || session.user.email, options: { shouldCreateUser: false, emailRedirectTo: BASE_URL } });
+    const to = addr || session.user.email;
+    const { error } = await sb.auth.signInWithOtp({ email: to, options: { shouldCreateUser: false, emailRedirectTo: BASE_URL } });
     if (error) throw error;
+    verifyMailAt = Date.now(); verifyMailUid = session.user.id; verifyMailAddr = to;
+    await prepCode(to);
   }
   // 未読メッセージ数（DM）
   let dmUnread = 0;
@@ -238,6 +297,7 @@
       const send = h("button", { class: "btn small primary", type: "button" }, "認証メールを送る");
       send.addEventListener("click", () => busy(send, async () => {
         await sendVerifyMail();
+        if (useCode(verifyMailAddr)) { toast("認証メールを送りました。届いたメールの数字を入力するか、リンクを開いてください"); renderBanner(); return; }
         toast("認証メールを送りました。届いたメールのリンクを開いてください");
         send.textContent = "もう一度送る";
       }));
@@ -246,6 +306,16 @@
           d <= 1 ? h("strong", {}, "あと1日未満で、") : h("strong", {}, `あと${d}日で、`),
           "このアカウントは一時凍結されます（メール認証を完了するまで使えなくなります）。"),
         send));
+      if (verifyMailAt && verifyMailUid === session.user.id && useCode(verifyMailAddr || session.user.email)) {
+        bannerEl.append(h("div", { class: "verify-banner code-banner" }, codeBox({
+          verify: token => sb.auth.verifyOtp({ email: verifyMailAddr || session.user.email, token, type: "email" }),
+          onDone: async () => {
+            await loadAccountStatus();
+            if (acct && acct.verified) { verifyMailAt = 0; renderNav(); toast("メール認証が完了しました"); }
+            else toast("数字は確認できましたが、認証の記録がまだ反映されていません。少し待ってから、ページを再読み込みしてください", true);
+          },
+          resend: () => sendVerifyMail(), sentAt: verifyMailAt })));
+      }
       if (!nagged) { nagged = true; toast(`メール認証がまだです。あと${d}日で凍結されます`, true); }
     }
     if (acct.name_required === true && !acct.name_entered) {
@@ -301,7 +371,7 @@
       if (event === "SIGNED_IN" && uid && uid === lastUserId && acct && !acct.verified) {
         // メールのリンクから戻ってきたときなど：認証が済んだかを確認する
         await loadAccountStatus();
-        if (acct && acct.verified) { toast("メール認証が完了しました"); renderNav(); route(); }
+        if (acct && acct.verified) { if (Date.now() - lastCodeVerifyAt > 8000) toast("メール認証が完了しました"); renderNav(); route(); }
         return;
       }
       if (event === "INITIAL_SESSION" || uid !== lastUserId) {
@@ -733,9 +803,9 @@
    * 添付ファイル（画像・音声）
    * ==================================================== */
   const ASSET_FREE = 500000;       // 許可なしで添付できる大きさ
-  // 1ファイルの上限は、その企画の容量まで（容量が3MBなら3MB、5MBなら5MB、7MBなら7MB、10MBなら10MB）。500KBを超えるファイルは、ファイルごとに管理者の許可が必要
+  // 1ファイルの上限は、その企画の容量まで（容量が3MBなら3MB、5MBなら5MB、…、30MBなら30MB）。500KBを超えるファイルは、ファイルごとに管理者の許可が必要
   const QUOTA_BASE = 3000000;      // 1企画あたりの画像・音声の容量（合計）：ふだん
-  const QUOTA_MAX = 10000000;      // 管理者の許可で広げられる最大
+  const QUOTA_MAX = 30000000;      // 管理者の許可で広げられる最大
   const quotaOf = project => (project && project.asset_quota) || QUOTA_BASE;
   const ASSET_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg|mp3|wav|ogg|m4a|aac|flac|opus|json|csv)$/i;
   const assetNameOk = n => !!n && n.length <= 100 && !/[\\/:*?"<>|\u0000-\u001f]/.test(n) && !/^\./.test(n) && ASSET_EXT.test(n);
@@ -980,8 +1050,11 @@
     document.body.classList.remove("play-mode");   // 別タブ用の表示（プレビューだけ）を解く
     clearInterval(dmTimer);
     if (cloudHostOff) cloudHostOff();   // 前のページのプレビューと Cloud をつなぐ窓口を閉じる
-    if (netGuardOff) netGuardOff();
     if (saveHostOff) saveHostOff();   // ゲームのセーブの窓口（直前の保存だけは、少しの間、受け付ける）
+    if (!session && !["login", "signup", "forgot", "reset"].includes(location.hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean)[0] || "")) {
+      location.replace("#/login");   // ログインしていないときは、ログイン画面だけ
+      return;
+    }
     await loadAdminNames();
     { const before = dmUnread; await refreshDmUnread(); if (before !== dmUnread) renderNav(); }
     loadNotifs();   // ベルの更新（待たない）
@@ -997,7 +1070,7 @@
       else if (a === "forgot") view = viewForgot();
       else if (a === "reset") view = viewReset();
       else if (a === "admin") view = await viewAdmin();
-      else if (a === "account") view = viewAccount();
+      else if (a === "account") { if (session) await prepCode(session.user.email, session.user.new_email); view = viewAccount(); }
       else if (a === "user" && b) view = await viewUser(decodeURIComponent(b));
       else if (a === "messages" && b === "all") view = await viewDmAll();
       else if (a === "messages" && b) view = await viewThread(decodeURIComponent(b), token);
@@ -1030,7 +1103,8 @@
    * ==================================================== */
   function viewFrozen() {
     const parts = [];
-    const emailF = acct.email_frozen !== false && !acct.verified;   // 古いSQLのままなら、従来どおりメールの凍結とみなす
+    const approval = acct.approval_required === true;
+    const emailF = (acct.email_frozen !== false && !acct.verified) || (approval && !acct.verified);   // 古いSQLのままなら、従来どおりメールの凍結とみなす
     const nameF = acct.name_frozen === true;
     const refresh = async () => {
       await loadAccountStatus();
@@ -1039,9 +1113,18 @@
     };
     if (emailF) {
       const send = h("button", { class: "btn primary", type: "button" }, "認証メールを送る");
+      const codeForm = useCode(session.user.email) ? codeBox({
+        verify: token => sb.auth.verifyOtp({ email: verifyMailAddr || session.user.email, token, type: "email" }),
+        onDone: refresh,
+        resend: () => sendVerifyMail() }) : null;
+      if (codeForm) codeForm.classList.add("hidden");
       send.addEventListener("click", () => busy(send, async () => {
         await sendVerifyMail();
-        toast("認証メールを送りました。届いたメールのリンクを開いてください");
+        if (codeForm) {
+          toast("認証メールを送りました。届いたメールの数字を入力するか、リンクを開いてください");
+          codeForm.classList.remove("hidden");
+          codeForm.startCooldown(verifyMailAt);
+        } else toast("認証メールを送りました。届いたメールのリンクを開いてください");
       }));
       const recheck = h("button", { class: "btn", type: "button" }, "認証が済んだので、確認する");
       recheck.addEventListener("click", () => busy(recheck, async () => {
@@ -1052,12 +1135,26 @@
       }));
       parts.push(h("div", { class: "frozen-part" },
         h("h2", {}, "📧 メール認証"),
-        h("p", {}, "登録から1週間がたっても、メールアドレスの認証が済んでいません。"),
-        h("div", { class: "notice" }, h("strong", {}, "メール認証を完了すると、使えるようになります。"),
-          h("br"), "「認証メールを送る」を押して、届いたメールのリンクを開いてください（メールが届くまで数分かかることがあります。迷惑メールフォルダも確認してください）。"),
-        h("div", { class: "actions" }, send, recheck)));
+        h("p", {}, approval ? "このアカウントは、メールアドレスの認証と、管理者による本名の確認が済むまで、使えません。まず、メールアドレスを認証してください。" : "登録から1週間がたっても、メールアドレスの認証が済んでいません。"),
+        h("div", { class: "notice" }, h("strong", {}, approval ? "メール認証が済むと、次に、本名を入力できます。" : "メール認証を完了すると、使えるようになります。"),
+          h("br"), "「認証メールを送る」を押して、届いたメールの" + (useCode(session.user.email) ? "数字を入力するか、" : "") + "リンクを開いてください（メールが届くまで数分かかることがあります。迷惑メールフォルダも確認してください）。"),
+        h("div", { class: "actions" }, send, recheck),
+        codeForm));
     }
-    if (nameF) {
+    if (approval && acct.verified) {
+      const entered = acct.name_entered === true;
+      const re = h("button", { class: "btn", type: "button" }, "状態を確認する");
+      re.addEventListener("click", () => busy(re, refresh));
+      parts.push(h("div", { class: "frozen-part" },
+        h("h2", {}, "📝 本名の入力と、管理者の確認"),
+        h("p", {}, entered ? "本名を送信しました。管理者が確認するまで、お待ちください。" : "メールアドレスの認証ができました。次に、本名（フルネーム）を入力してください。"),
+        h("div", { class: "notice" }, h("strong", {}, "管理者が本名を確認すると、使えるようになります。"),
+          h("br"), "入力された名前は、管理者にしか見えません（他のユーザーには表示されません）。"),
+        entered ? h("p", { class: "muted" }, "送信した本名：" + (acct.my_real_name || "")) : null,
+        nameForm(refresh, { label: entered ? "本名を直して送信する" : "本名を送信する", value: acct.my_real_name || "" }),
+        entered ? h("div", { class: "actions" }, re) : null));
+    }
+    if (nameF && !approval) {
       parts.push(h("div", { class: "frozen-part" },
         h("h2", {}, "📝 本名の入力"),
         h("p", {}, "登録から3日がたっても、本名の入力がありませんでした。"),
@@ -1071,7 +1168,7 @@
       parts.push(h("div", { class: "actions" }, re));
     }
     return h("div", { class: "card narrow" },
-      h("h1", {}, "🧊 アカウントが一時凍結されています"),
+      h("h1", {}, approval ? "🔒 アカウントの確認が必要です" : "🧊 アカウントが一時凍結されています"),
       ...parts);
   }
 
@@ -1131,6 +1228,7 @@
         if (error && /Email not confirmed/i.test(error.message)) {
           // メール未認証：認証メールの再送／管理者への認証の要請
           const username = typed;
+          await prepCode(email);
           const resend = h("button", { class: "btn", type: "button" }, "確認メールを再送する");
           resend.addEventListener("click", () => busy(resend, async () => {
             const { error: e4 } = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: BASE_URL } });
@@ -1141,10 +1239,13 @@
             h("strong", {}, "メールアドレスの認証が済んでいません。"),
             h("br"), "届いたメールのリンクを開いてください。",
             h("div", { class: "actions", style: "margin-top:.6rem" }, resend),
-            h("div", { class: "verify-alt" },
+            useCode(email) ? h("div", { class: "verify-alt" },
               h("strong", {}, "メールアドレスで認証できない方は以下："),
               h("p", { class: "muted", style: "margin:.3rem 0 .6rem" }, "メールが届かない・メールを受け取れない場合は、本名を入力して、管理者に認証を要請できます。"),
-              verifyAskBox(username, p.value))));
+              verifyAskBox(username, p.value)) : null));
+          if (useCode(email)) notConfirmed.append(codeBox({
+            verify: token => sb.auth.verifyOtp({ email, token, type: "signup" }),
+            onDone: () => { toast("メール認証が完了しました。ログインしました"); go("#/"); } }));
           return;
         }
         if (error) throw error;
@@ -1203,6 +1304,7 @@
           go("#/");
         } else {
           const sentTo = email.value.trim();
+          await prepCode(sentTo);
           const resend = h("button", { class: "btn small", type: "button" }, "確認メールを再送する");
           resend.addEventListener("click", () => busy(resend, async () => {
             const { error: e2 } = await sb.auth.resend({ type: "signup", email: sentTo, options: { emailRedirectTo: BASE_URL } });
@@ -1219,10 +1321,13 @@
               h("li", {}, "届かないときは、迷惑メールフォルダを確認してください"),
               h("li", {}, "メールアドレスを間違えたときは、もう一度新規登録からやり直してください")),
             h("div", { class: "actions" }, resend),
-            h("div", { class: "verify-alt" },
+            useCode(sentTo) ? codeBox({
+              verify: token => sb.auth.verifyOtp({ email: sentTo, token, type: "signup" }),
+              onDone: () => { toast("メール認証が完了しました。登録できました"); go("#/"); } }) : null,
+            useCode(sentTo) ? h("div", { class: "verify-alt" },
               h("strong", {}, "メールアドレスで認証できない方は以下："),
               h("p", { class: "muted", style: "margin:.3rem 0 .6rem" }, "メールが届かない・メールを受け取れない場合は、本名を入力して、管理者に認証を要請できます（管理者が確認したあと、ログインできるようになります）。"),
-              verifyAskBox(username, p1.value)),
+              verifyAskBox(username, p1.value)) : null,
             h("p", { class: "links" }, "リンクを開いたあとは ", h("a", { href: "#/login" }, "ログイン画面へ"))));
         }
       });
@@ -1241,11 +1346,18 @@
     form.addEventListener("submit", e => {
       e.preventDefault();
       busy(btn, async () => {
-        const { error } = await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: BASE_URL });
+        const addr = email.value.trim();
+        await prepCode(addr);
+        const { error } = await sb.auth.resetPasswordForEmail(addr, { redirectTo: BASE_URL });
         if (error) throw error;
         // 登録の有無は教えない
         form.replaceChildren(h("h1", {}, "送信しました"),
           h("p", {}, "登録されているメールアドレスであれば、再設定用のメールが届きます。メール内のリンクを、このブラウザで開いてください。"),
+          useCode(addr) ? codeBox({
+            verify: token => sb.auth.verifyOtp({ email: addr, token, type: "recovery" }),
+            onDone: data => { if (data && data.session) session = data.session; go("#/reset"); },
+            resend: async () => { const { error: e5 } = await sb.auth.resetPasswordForEmail(addr, { redirectTo: BASE_URL }); if (e5) throw e5; },
+            sentAt: Date.now() }) : null,
           h("p", { class: "links" }, h("a", { href: "#/login" }, "ログインへ戻る")));
       });
     });
@@ -2084,10 +2196,25 @@
     const ne = h("input", { type: "email", autocomplete: "email", required: true });
     const pw = h("input", { type: "password", autocomplete: "current-password", required: true });
     const btn = h("button", { class: "btn primary", type: "submit" }, "確認メールを送る");
+    const codeForm = pending && (useCode(pending) || useCode(cur)) ? codeBox({
+      verify: async token => {
+        const r1 = await sb.auth.verifyOtp({ email: pending, token, type: "email_change" });
+        if (!r1.error) return r1;
+        const r2 = await sb.auth.verifyOtp({ email: cur, token, type: "email_change" });
+        return r2.error ? r1 : r2;
+      },
+      onDone: async data => {
+        if (data && data.session) session = data.session;
+        if (data && data.user && data.user.new_email) toast("1つ目の確認ができました。もう一方のアドレスに届いた数字も、入力してください");
+        else toast("メールアドレスを変更しました");
+        route();
+      },
+      resend: async () => { const { error: e6 } = await sb.auth.resend({ type: "email_change", email: pending }); if (e6) throw e6; } }) : null;
     const form = h("form", { class: "card form" },
       h("h2", {}, "✉️ メールアドレスの変更"),
       h("p", {}, "現在のメールアドレス：", h("strong", {}, cur)),
       pending ? h("div", { class: "notice" }, `📧 ${pending} への変更を、確認待ちです。届いたメールのリンクを開くと、変更が完了します（設定によっては、現在のアドレスにも確認メールが届き、両方のリンクを開く必要があります）。`) : null,
+      codeForm,
       h("p", { class: "muted" }, "メールアドレスは、パスワードを忘れたときの再設定や、認証メールの送り先に使われます。実際に受け取れるアドレスを入力してください。"),
       field("新しいメールアドレス", ne),
       field("今のパスワード（本人確認）", pw),
@@ -2452,7 +2579,7 @@
   async function viewProject(id) {
     const [project, postsRes, commentsRes, myViewRes, limitRes, favRes] = await Promise.all([
       fetchProject(id),
-      sb.from("posts").select("id,title,created_at,author_id,is_public,public_to_guests,allow_download,author:profiles!author_id(username)")
+      sb.from("posts").select("id,title,created_at,author_id,is_public,allow_download,author:profiles!author_id(username)")
         .eq("project_id", id).order("created_at", { ascending: false }),
       sb.from("comments").select("id,body,created_at,author_id,parent_id,author:profiles!author_id(username)")
         .eq("project_id", id).order("created_at", { ascending: true }),
@@ -2479,8 +2606,7 @@
       (ar.data || []).forEach(a => hasAssets.add(a.post_id));
     }
     // 画面の出し分け用（実際にコードが渡されるかどうかは、データベース側が判定する）
-    // 一般公開でも、「ログイン者だけ」の投稿は、ログインしていない人には見えない
-    const canSee = p => (p.is_public !== false && (!!session || p.public_to_guests === true)) || (!!session && (p.author_id === session.user.id || canSeeLimited || myViewable.has(p.id)));
+    const canSee = p => p.is_public !== false || (!!session && (p.author_id === session.user.id || canSeeLimited || myViewable.has(p.id)));
 
     // ダウンロードはログインした人だけ（ログインしていない人には、ログインへのリンクを出す）
     let zipBtn;
@@ -2570,8 +2696,7 @@
             downloadSingleHtml(data);
           }));
         } else if (!session) {
-          // 一般公開（ログイン者だけ）の投稿は「ログインして見る」、限定公開は「ログインして公開を要請」
-          dlBtn = h("a", { class: "btn small", href: "#/login" }, p.is_public !== false ? "ログインして見る" : "ログインして公開を要請");
+          dlBtn = h("a", { class: "btn small", href: "#/login" }, "ログインして公開を要請");
         } else {
           dlBtn = h("button", { class: "btn small", type: "button" }, "🔒 公開を要請");
           dlBtn.addEventListener("click", () => busy(dlBtn, async () => {
@@ -2591,7 +2716,7 @@
           pick,
           h("div", { class: "info" },
             h("h3", {}, h("a", { href: `#/post/${p.id}` }, p.title), p.is_public === false ? h("span", { class: "badge lock", style: "margin-left:.5rem" }, visible ? "🔒 限定公開" : "🔒 限定公開（閲覧不可）")
-              : (!session && p.public_to_guests !== true ? h("span", { class: "badge lock", style: "margin-left:.5rem" }, "🔑 ログイン者限定") : null)),
+              : null),
             h("div", { class: "meta" }, nameTag(p.author && p.author.username), h("span", {}, fmtDate(p.created_at)), hasAssets.has(p.id) ? h("span", { title: "画像・音声を使っています" }, "🖼 画像・音声あり") : null)),
           h("div", { class: "actions" },
             h("a", { class: "btn small", href: `#/post/${p.id}` }, "開く"),
@@ -3097,7 +3222,7 @@
     let pendingQuota = null;   // 回答待ちの要請（希望の容量）
     function quotaControls(quota) {
       const box = h("div", { class: "quota-ctl" });
-      const opts = (isAdmin ? [3, 5, 7, 10] : [5, 7, 10]).map(n => n * 1000000).filter(n => isAdmin ? n !== quota : n > quota);
+      const opts = (isAdmin ? [3, 5, 7, 10, 15, 20, 25, 30] : [5, 7, 10, 15, 20, 25, 30]).map(n => n * 1000000).filter(n => isAdmin ? n !== quota : n > quota);
       if (!opts.length) return null;
       if (!isAdmin && pendingQuota) { box.append(h("span", { class: "badge" }, `⏳ ${fmtSize(pendingQuota)}への拡大を要請中（管理者の許可待ち）`)); return box; }
       const sel = h("select", { "aria-label": "容量" }, ...opts.map(n => h("option", { value: n }, fmtSize(n))));
@@ -3253,11 +3378,6 @@
     const publicRow = h("label", { class: "check" }, isPublic,
       h("span", {}, "このhtmlを一般公開する",
         h("small", { class: "hint" }, "オフにすると限定公開になります。企画の投稿一覧には表示されますが、閲覧を許可された人以外は、プレビュー・コード閲覧・ダウンロードができません。投稿したあとも変更できます。")));
-    // 一般公開のときだけ出る「ログインしていない人にも公開する」（初期設定はオフ＝ログインした人だけ）
-    const guestPub = h("input", { type: "checkbox", checked: editing ? post.public_to_guests === true : false });
-    const guestRow = h("label", { class: "check" }, guestPub,
-      h("span", {}, "ログインしていない人にも公開する",
-        h("small", { class: "hint" }, "オフ（初期設定）のときは、ログインした人だけが、プレビューを見られます。オンにすると、ログインしていない人（検索から来た人など）も、プレビューを見られます。コードの閲覧とダウンロードは、どちらの場合も、ログインした人だけです。投稿したあとも変更できます。")));
     // 一般公開のときだけ出る「ダウンロードを許可する」
     const allowDl = h("input", { type: "checkbox", checked: editing ? post.allow_download !== false : true });
     const dlRow = h("label", { class: "check" }, allowDl,
@@ -3284,7 +3404,7 @@
       h("strong", {}, "🔒 限定公開"),
       h("p", { style: "margin:.2rem 0 .5rem" }, "作成者・企画主・共同編集者・管理者と、下で追加した人だけが、コードを見られます。（保存したときに反映されます）"),
       viewerList, viewerPicker.node);
-    const syncVisibility = () => { limitedBox.classList.toggle("hidden", isPublic.checked); dlRow.classList.toggle("hidden", !isPublic.checked); guestRow.classList.toggle("hidden", !isPublic.checked); };
+    const syncVisibility = () => { limitedBox.classList.toggle("hidden", isPublic.checked); dlRow.classList.toggle("hidden", !isPublic.checked); };
     isPublic.addEventListener("change", syncVisibility);
     // 編集のときは、いまの閲覧者を読み込む
     const viewersReady = editing
@@ -3446,7 +3566,7 @@
       field("タイトル", title),
       modeTabs, codeFields, fileBox,
       assetsUI.node,
-      publicRow, guestRow, dlRow, limitedBox,
+      publicRow, dlRow, limitedBox,
       cloudFormBox(post),
       field("メモ（任意）", memo, "改善した点・変更点・使い方などを自由に書けます（2000文字まで）。投稿ページに表示されます。"),
       bigBox,
@@ -3456,7 +3576,7 @@
     form.addEventListener("submit", e => {
       e.preventDefault();
       busy(btn, async () => {
-        const row = { title: title.value.trim(), html: html.value, css: css.value, js: js.value, memo: memo.value.trim(), is_public: isPublic.checked, public_to_guests: guestPub.checked, allow_download: allowDl.checked };
+        const row = { title: title.value.trim(), html: html.value, css: css.value, js: js.value, memo: memo.value.trim(), is_public: isPublic.checked, allow_download: allowDl.checked };
         if (!row.title) throw new Error("タイトルを入力してください。");
         if (!row.html.trim() && !row.css.trim() && !row.js.trim()) throw new Error("HTML / CSS / JavaScript のいずれかを入力してください。");
         if (parseJsFiles(row.js).length > JS_MAX_FILES) throw new Error(`JavaScriptのファイルは、1つの投稿に${JS_MAX_FILES}個までです（いまは${parseJsFiles(row.js).length}個）。`);
@@ -3529,8 +3649,8 @@
   }
 
   // HTMLを開いたとき、読み込みを始める前の待ち時間（サーバーの負荷を減らすため）：
-  // ログインしていない人は4秒、ログインしている人は1秒。待っている間に別のページへ移ったら、読み込みは始めない
-  const OPEN_WAIT_ANON = 4, OPEN_WAIT_USER = 1;   // 基本の待ち時間（秒）
+  // 待ち時間は1秒。待っている間に別のページへ移ったら、読み込みは始めない
+  const OPEN_WAIT_USER = 1;   // 基本の待ち時間（秒）
   const OPEN_GAP_SECS = 10;                        // 前のHTMLの読み込みを始めてから、次のHTMLの読み込みを始めるまでに、最低あける秒数
   // 同じ人（同じブラウザ）が、続けて何個もHTMLを開かないようにする。最後に読み込みを始めた時刻は、ブラウザに覚えさせる
   let memLastOpen = 0;
@@ -3541,7 +3661,7 @@
   };
   const lastOpenSet = t => { memLastOpen = t; try { localStorage.setItem("kh_last_open", String(t)); } catch (e) { /* メモリだけ */ } };
   async function waitBeforeOpen(token) {
-    const secs = session ? OPEN_WAIT_USER : OPEN_WAIT_ANON;
+    const secs = OPEN_WAIT_USER;
     // 待っている間は、中身が空っぽの（白い）ページにして、静かに待つ
     if (token !== renderToken) return false;
     app.replaceChildren();
@@ -3559,17 +3679,6 @@
     return true;
   }
 
-  // 未ログインの人に見せるHTMLは、インターネット通信ができないようにして実行する（ログインした人は、そのまま）。
-  //  ・CSP で、通信（fetch / XMLHttpRequest / WebSocket など）・外部の読み込み・フォーム送信を禁止する
-  //  ・CSP で止められない WebRTC は、使おうとした時点で止める
-  //  ・通信しようとしたら、親ページ（このサイト）に知らせて、警告を出す
-  const NET_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data: blob:; worker-src blob:; connect-src data:; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'";
-  const NET_GUARD = '<meta http-equiv="Content-Security-Policy" content="' + NET_CSP + '">' +
-    "<script>(function(){var s=0;function w(n){if(s)return;s=1;try{parent.postMessage({kh:'net-blocked',what:String(n||'')},'*');}catch(e){}}" +
-    "document.addEventListener('securitypolicyviolation',function(e){w(e.violatedDirective||e.effectiveDirective);},true);" +
-    "['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'].forEach(function(n){if(!(n in window))return;" +
-    "var f=function(){w(n);throw new Error('ログインしていないため、インターネット通信はできません');};" +
-    "try{Object.defineProperty(window,n,{value:f,writable:false,configurable:false});}catch(e){}});})();</" + "script>";
   /* ------------------------------------------------------
    * ゲームのセーブ（続きから遊ぶ）
    *   プレビューは、安全のため、サイトとは別の「出どころ」で動く。そのため、投稿コードは localStorage を使えない。
@@ -3704,39 +3813,6 @@
     // 必ず、文書の先頭（<!DOCTYPE> の直後）に入れる。投稿コードより前に読み込まれるようにするため
     const m = doc.match(/^\s*<!doctype[^>]*>/i);
     return m ? m[0] + html + doc.slice(m[0].length) : html + doc;
-  }
-
-  let netGuardOff = null;
-  function attachNetGuard(frame, token) {
-    if (netGuardOff) netGuardOff();
-    let shown = false;
-    const onMsg = ev => {
-      const d = ev.data;
-      if (!d || d.kh !== "net-blocked" || ev.source !== frame.contentWindow || token !== renderToken || shown) return;
-      shown = true;
-      showNetBlockedDialog();
-    };
-    window.addEventListener("message", onMsg);
-    netGuardOff = () => { window.removeEventListener("message", onMsg); netGuardOff = null; };
-  }
-  function showNetBlockedDialog() {
-    const host = document.fullscreenElement || document.body;   // 全画面のときも見えるように
-    const back = h("div", { class: "kh-modal-back", role: "presentation" });
-    const close = () => { back.remove(); document.removeEventListener("keydown", onKey, true); };
-    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
-    const login = h("button", { class: "btn primary", type: "button" }, "ログインする");
-    const ok = h("button", { class: "btn", type: "button" }, "閉じる");
-    login.addEventListener("click", () => { close(); if (document.fullscreenElement) document.exitFullscreen(); go("#/login"); });
-    ok.addEventListener("click", close);
-    back.addEventListener("click", e => { if (e.target === back) close(); });
-    back.append(h("div", { class: "kh-modal", role: "alertdialog", "aria-modal": "true", "aria-label": "インターネット通信はできません" },
-      h("h2", {}, "⚠ インターネット通信はできません"),
-      h("p", {}, "このHTMLは、インターネットで通信しようとしました。ログインしていないと、HTMLはインターネットで通信できません（通信対戦などは動きません）。"),
-      h("p", {}, "ログインすると、通信を使えるようになります。"),
-      h("div", { class: "actions" }, login, ok)));
-    host.append(back);
-    document.addEventListener("keydown", onKey, true);
-    login.focus();
   }
 
   /* ======================================================
@@ -4205,21 +4281,6 @@
     if (post.can_view) recordView(post.project.id);   // HTMLを開いた＝アクセス（同じ人は30分に1回）
 
     // 限定公開で、閲覧権限がない場合：プレビュー・コード・ダウンロードは出さず、「公開を要請」だけ出す
-    // 一般公開（ログイン者だけ）の投稿を、ログインしていない人が開いたとき：ログインを案内する
-    if (!post.can_view && !session && post.is_public !== false) {
-      return h("section", {},
-        h("p", {}, h("a", { href: `#/project/${post.project.id}` }, "← " + post.project.title)),
-        h("div", { class: "card locked" },
-          h("h1", {}, post.title, h("span", { class: "badge lock", style: "margin-left:.6rem" }, "🔑 ログイン者限定")),
-          h("div", { class: "meta" }, nameTag(post.author && post.author.username), h("span", {}, fmtDate(post.created_at))),
-          h("div", { class: "lock-box" },
-            h("div", { class: "lock-icon" }, "🔑"),
-            h("p", {}, h("strong", {}, "この投稿は、ログインした人だけが見られます")),
-            h("p", { class: "muted" }, "ログイン（または新規登録）すると、プレビューを見られます。"),
-            h("div", { class: "actions" },
-              h("a", { class: "btn primary", href: "#/login" }, "ログイン"),
-              h("a", { class: "btn", href: "#/signup" }, "新規登録")))));
-    }
     if (!post.can_view) {
       let req;
       if (!session) req = h("a", { class: "btn primary", href: "#/login" }, "ログインして公開を要請");
@@ -4294,19 +4355,6 @@
           route();
         }));
         actions.append(dlToggle);
-        // 「ログインしていない人にも公開する」の切り替え（初期設定は、ログインした人だけ）
-        const gOn = post.public_to_guests === true;
-        const gToggle = h("button", { class: "btn", type: "button" }, gOn ? "🔑 ログイン者だけにする" : "🌐 ログインしていない人にも公開する");
-        gToggle.addEventListener("click", () => {
-          if (!gOn && !confirm("ログインしていない人（検索から来た人など）も、この投稿のプレビューを見られるようになります。よろしいですか？")) return;
-          busy(gToggle, async () => {
-            const { error } = await sb.from("posts").update({ public_to_guests: !gOn }).eq("id", id);
-            if (error) throw error;
-            toast(gOn ? "ログインした人だけに公開します" : "ログインしていない人にも公開しました");
-            route();
-          });
-        });
-        actions.append(gToggle);
       }
     }
     if (isAuthor || isOwner) {
@@ -4324,11 +4372,11 @@
     }
 
     // タブ（プレビュー / HTML / CSS / JS）
-    // プレビューに、投稿のコードより前に入れるもの：未ログインなら通信の禁止だけ。
+    // プレビューに、投稿のコードより前に入れるもの：
     // Cloud コネクタは、自動では入れない（許可されたユーザーが、自分のHTMLの <script> の中に貼って使う）
     // ゲームのセーブ用の localStorage の代わり（この端末のブラウザに、投稿ごとに保存。アカウントとは結び付けない）も入れる
     const saveToken = newToken();
-    const injected = (session ? "" : NET_GUARD) + storeShim(readSave(id), true, saveToken);
+    const injected = storeShim(readSave(id), true, saveToken);
     const baseDoc = previewDoc(post, assets);
     const fullDoc = injectAtTop(baseDoc, injected);
     // 別タブ用（「#/post/ID/play」）：プレビューだけを、画面いっぱいに出す（ボタンは、出さない）
@@ -4347,7 +4395,6 @@
     });
     const bar = previewEl.querySelector(".preview-bar");
     if (bar) bar.append(saveBtn);
-    if (!session) attachNetGuard(previewEl.querySelector("iframe"), token);   // 未ログインでは、通信しようとしたら警告を出す
     if (cloudInfo) attachCloudHost(previewEl.querySelector("iframe"), id, token);   // Cloud コネクタからの呼び出しを受ける（許可されていなければ、サーバーが断る）
     const panels = {
       preview: previewEl,
